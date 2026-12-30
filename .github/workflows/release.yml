@@ -1,0 +1,180 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.0). Defaults to Cargo.toml version if omitted."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release (x64 MSVC)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $inputTag = "${{ inputs.tag }}".Trim()
+            if ($inputTag) {
+              $tag = $inputTag
+            } else {
+              $cargoToml = Get-Content -Raw Cargo.toml
+              if ($cargoToml -match 'version\s*=\s*"([^"]+)"') {
+                $tag = "v$($Matches[1])"
+              } else {
+                $tag = "v0.1.0"
+              }
+            }
+          } else {
+            $tag = "${{ github.ref_name }}"
+          }
+          Write-Host "Resolved release tag: $tag"
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install Rust toolchain (stable MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src-tauri -> src-tauri/target
+
+      - name: Build UI frontend
+        working-directory: ui
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build gcommand-cli.exe (release)
+        run: cargo build --release -p gcommand-cli
+
+      - name: Build Tauri v2 Windows NSIS installer
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+
+      - name: Assemble portable zip, installer, CLI, and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $distDir = "dist-release"
+          $portableDir = "portable-staging"
+
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+
+          $cliExe = "target/release/gcommand-cli.exe"
+          if (-not (Test-Path $cliExe)) {
+            throw "Missing $cliExe"
+          }
+
+          $guiCandidates = @(
+            "src-tauri/target/release/g-command.exe",
+            "target/release/g-command.exe"
+          )
+          $guiExe = $guiCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $guiExe) {
+            $guiExe = Get-ChildItem -Path "src-tauri/target/release" -Filter "*.exe" -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -notmatch "build-script|uninstall" } |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $guiExe) {
+            throw "Could not find built G-Command GUI executable."
+          }
+
+          # 1. Copy standalone CLI binary
+          Copy-Item -Path $cliExe -Destination (Join-Path $distDir "gcommand-cli.exe")
+
+          # 2. Build portable zip
+          Copy-Item -Path $guiExe -Destination (Join-Path $portableDir "g-command.exe")
+          Copy-Item -Path $cliExe -Destination (Join-Path $portableDir "gcommand-cli.exe")
+          Copy-Item -Path "README.md" -Destination (Join-Path $portableDir "README.md")
+          Copy-Item -Path "LICENSE" -Destination (Join-Path $portableDir "LICENSE")
+
+          $portableZip = Join-Path $distDir "G-Command-windows-x64-portable.zip"
+          Compress-Archive -Path "$portableDir/*" -DestinationPath $portableZip -Force
+
+          # 3. Collect NSIS installer .exe
+          $nsisInstallers = @(
+            Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue
+            Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue
+          )
+          if ($nsisInstallers.Count -eq 0) {
+            throw "No NSIS installer (.exe) found in bundle/nsis output directory."
+          }
+          foreach ($installer in $nsisInstallers) {
+            Copy-Item -Path $installer.FullName -Destination (Join-Path $distDir $installer.Name)
+          }
+
+          # 4. Generate SHA256SUMS.txt
+          $checksumLines = Get-ChildItem -Path $distDir -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllLines(
+            (Join-Path (Resolve-Path $distDir) "SHA256SUMS.txt"),
+            $checksumLines,
+            $utf8NoBom
+          )
+
+          Write-Host "=== Release Artifacts ==="
+          Get-ChildItem -Path $distDir
+          Write-Host "=== SHA256SUMS.txt ==="
+          Get-Content (Join-Path $distDir "SHA256SUMS.txt")
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: G-Command ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## G-Command ${{ steps.meta.outputs.tag }} (Windows x64)
+
+            Lightweight, zero-bloat, Riot Vanguard & VAC–safe Alienware Command Center alternative for Dell G-Series gaming laptops (`G3`, `G5`, `G7`, `G15 5510–5535`, `G16 7620–7630`).
+
+            ### Downloads
+            - **Installer (`.exe`)**: Standard Windows NSIS setup wizard.
+            - **Portable (`G-Command-windows-x64-portable.zip`)**: Extract anywhere — includes `g-command.exe`, `gcommand-cli.exe`, `README.md`, and `LICENSE`.
+            - **CLI (`gcommand-cli.exe`)**: Standalone command-line & sanitized diagnostics utility.
+            - **Checksums (`SHA256SUMS.txt`)**: Verify file integrity with `certutil -hashfile <file> SHA256`.
+
+            ### Highlights
+            - **100% Riot Vanguard & Valve VAC Safe**: Zero `WinRing0.sys`, zero custom kernel drivers, zero `OpenProcess` or overlays — strictly signed Windows inbox WMI/HID/PowrProf + NVIDIA `nvapi64.dll`.
+            - **One-Click G-Mode & Full-Speed Fans**: Direct `AWCCWmiMethodFunction` control with the anti-stuck G-Mode exit fix.
+            - **4-Zone & Per-Key Keyboard RGB**: AlienFX V4 (`0x187C:0x0550/0x0551`) & Darfon V5 (`0x0D62:0xCCBC`) support.
+            - **Safe NVIDIA GPU OC & TCC Offset**: Hard-clamped NVAPI offsets with 15-second rollback, dirty-shutdown crash recovery, and thermal emergency guard.
+            - **Auto Valorant & CS2 Profiles**: Debounced read-only process watcher with clean baseline restore on game exit.
+
+            > **Note on Windows SmartScreen & UAC:** Because this open-source release is unsigned, Windows SmartScreen may show *"Windows protected your PC"* on first launch (click **More info → Run anyway**). Administrator elevation (UAC) is required by Windows for Dell `root\WMI` thermal and fan control.
+          files: dist-release/*

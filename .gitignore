@@ -1,0 +1,23 @@
+# Rust / Cargo
+/target/
+src-tauri/target/
+**/*.rs.bk
+*.pdb
+
+# Node / Frontend
+ui/node_modules/
+ui/dist/
+ui/.vite/
+*.local
+
+# Runtime / Local Artifacts
+*.log
+*.tmp
+oc_active.lock
+g-command-diagnostics*.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

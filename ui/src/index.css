@@ -1,0 +1,81 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #090C11;
+    color: #EEF2F8;
+    font-family: Inter, 'Segoe UI', system-ui, -apple-system, sans-serif;
+  }
+
+  /* Precision dark hardware range sliders */
+  input[type='range'] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  input[type='range']::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 2px;
+    background: #1E2738;
+  }
+
+  input[type='range']::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 14px;
+    width: 14px;
+    border-radius: 2px;
+    background: #00D4FF;
+    border: 1px solid #090C11;
+    margin-top: -5px;
+    transition: transform 0.12s ease, background-color 0.12s ease;
+  }
+
+  input[type='range']::-webkit-slider-thumb:hover {
+    transform: scale(1.12);
+    background: #33DFFF;
+  }
+
+  input[type='range']:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  input[type='range'].slider-amber::-webkit-slider-thumb {
+    background: #FFB020;
+  }
+
+  input[type='range'].slider-crimson::-webkit-slider-thumb {
+    background: #FF3B5C;
+  }
+
+  /* Minimal precision scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #090C11;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #1E2738;
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #2C3A54;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

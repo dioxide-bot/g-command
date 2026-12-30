@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Minimal Tauri v2 capability grants for the G-Command main window","local":true,"windows":["main"],"permissions":["core:default","core:event:default","core:window:default"]}}

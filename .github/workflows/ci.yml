@@ -1,0 +1,310 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-verify:
+    name: Linux Verify (Rust, Cross-Check, Anti-Cheat Gate, UI)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (stable + rustfmt + clippy + windows-gnu target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-gnu
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install mingw-w64 for Windows cross-check
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Cross-check Rust workspace for Windows (x86_64-pc-windows-gnu)
+        run: cargo check --workspace --target x86_64-pc-windows-gnu
+
+      - name: Riot Vanguard & Valve VAC Anti-Cheat Static Safety Gate
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          FORBIDDEN = [
+              r"WinRing0",
+              r"InpOutx64",
+              r"RTCore64",
+              r"RwDrv",
+              r"alienfan-low",
+              r"\bOpenProcess\b",
+              r"\bReadProcessMemory\b",
+              r"\bWriteProcessMemory\b",
+              r"\bSetWindowsHookEx[AW]?\b",
+              r"\bNtLoadDriver\b",
+              r"\bZwLoadDriver\b",
+              r"\b(?:rdmsr|wrmsr)\b",
+              r"OLS_DRIVER",
+              r"WinRing0_1_2_0",
+          ]
+          PATTERN = re.compile("|".join(FORBIDDEN), re.IGNORECASE)
+
+          def strip_comments_and_tests(src: str) -> list[tuple[int, str]]:
+              """Strip Rust line/block comments (preserving string literals) and #[cfg(test)] modules."""
+              out: list[str] = []
+              i = 0
+              n = len(src)
+              in_string = False
+              in_raw_hashes = None
+              block_comment_depth = 0
+              in_line_comment = False
+
+              while i < n:
+                  ch = src[i]
+                  nxt = src[i + 1] if i + 1 < n else ""
+
+                  if in_line_comment:
+                      if ch == "\n":
+                          in_line_comment = False
+                          out.append("\n")
+                      i += 1
+                      continue
+
+                  if block_comment_depth > 0:
+                      if ch == "/" and nxt == "*":
+                          block_comment_depth += 1
+                          i += 2
+                      elif ch == "*" and nxt == "/":
+                          block_comment_depth -= 1
+                          i += 2
+                      else:
+                          if ch == "\n":
+                              out.append("\n")
+                          i += 1
+                      continue
+
+                  if in_raw_hashes is not None:
+                      if ch == '"':
+                          hashes = 0
+                          j = i + 1
+                          while j < n and src[j] == "#" and hashes < in_raw_hashes:
+                              hashes += 1
+                              j += 1
+                          if hashes == in_raw_hashes:
+                              out.append(src[i:j])
+                              in_raw_hashes = None
+                              i = j
+                              continue
+                      out.append(ch)
+                      i += 1
+                      continue
+
+                  if in_string:
+                      if ch == "\\" and i + 1 < n:
+                          out.append(src[i:i + 2])
+                          i += 2
+                          continue
+                      if ch == '"':
+                          in_string = False
+                      out.append(ch)
+                      i += 1
+                      continue
+
+                  # Check for raw string literal r#"..."# or br#"..."#
+                  if ch == "r" or (ch == "b" and nxt == "r"):
+                      j = i + (2 if ch == "b" else 1)
+                      hashes = 0
+                      while j < n and src[j] == "#":
+                          hashes += 1
+                          j += 1
+                      if j < n and src[j] == '"':
+                          out.append(src[i:j + 1])
+                          in_raw_hashes = hashes
+                          i = j + 1
+                          continue
+
+                  if ch == '"':
+                      in_string = True
+                      out.append(ch)
+                      i += 1
+                      continue
+
+                  if ch == "/" and nxt == "/":
+                      in_line_comment = True
+                      i += 2
+                      continue
+
+                  if ch == "/" and nxt == "*":
+                      block_comment_depth = 1
+                      i += 2
+                      continue
+
+                  out.append(ch)
+                  i += 1
+
+              cleaned = "".join(out)
+
+              # Skip #[cfg(test)] mod ... { ... } blocks by tracking brace depth
+              lines = cleaned.splitlines()
+              result: list[tuple[int, str]] = []
+              skip_test_attr = False
+              skip_brace_depth = 0
+
+              for lineno, line in enumerate(lines, start=1):
+                  if skip_brace_depth > 0:
+                      skip_brace_depth += line.count("{") - line.count("}")
+                      continue
+
+                  if re.search(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]", line):
+                      skip_test_attr = True
+                      continue
+
+                  if skip_test_attr:
+                      opens = line.count("{")
+                      closes = line.count("}")
+                      if opens > 0:
+                          skip_brace_depth = opens - closes
+                          skip_test_attr = False
+                          continue
+                      if ";" in line:
+                          skip_test_attr = False
+                          continue
+                      continue
+
+                  result.append((lineno, line))
+
+              return result
+
+          roots = [pathlib.Path("crates"), pathlib.Path("src-tauri")]
+          violations: list[str] = []
+
+          for root in roots:
+              if not root.exists():
+                  continue
+              for path in sorted(root.rglob("*.rs")):
+                  if "tests" in path.parts or "target" in path.parts:
+                      continue
+                  text = path.read_text(encoding="utf-8", errors="ignore")
+                  for lineno, line in strip_comments_and_tests(text):
+                      match = PATTERN.search(line)
+                      if match:
+                          violations.append(
+                              f"{path}:{lineno}: forbidden anti-cheat/driver symbol '{match.group(0)}' -> {line.strip()}"
+                          )
+
+          if violations:
+              print("ERROR: Riot Vanguard / VAC static safety gate failed!", file=sys.stderr)
+              for v in violations:
+                  print(f"  - {v}", file=sys.stderr)
+              sys.exit(1)
+
+          print("PASS: Riot Vanguard & Valve VAC static safety gate clean (0 forbidden driver/API references).")
+          PY
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install UI dependencies, typecheck, and build
+        working-directory: ui
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Cross-check Tauri shell for Windows (x86_64-pc-windows-gnu)
+        run: |
+          if [ -f src-tauri/Cargo.toml ]; then
+            cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu
+          fi
+
+  windows-build:
+    name: Windows MSVC Build & Test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install Rust toolchain (stable MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src-tauri -> src-tauri/target
+
+      - name: Build UI frontend
+        working-directory: ui
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Run Rust workspace tests on Windows
+        run: cargo test --workspace
+
+      - name: Build gcommand-cli.exe (release)
+        run: cargo build --release -p gcommand-cli
+
+      - name: Build Tauri v2 Windows desktop app (MSVC)
+        run: npx --yes @tauri-apps/cli@2 build --no-bundle
+
+      - name: Package dev binaries for CI artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-ci | Out-Null
+          Copy-Item -Path "target/release/gcommand-cli.exe" -Destination "dist-ci/gcommand-cli.exe"
+
+          $guiCandidates = @(
+            "src-tauri/target/release/g-command.exe",
+            "target/release/g-command.exe"
+          )
+          $guiExe = $guiCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $guiExe) {
+            throw "Could not find built g-command.exe in expected release directories."
+          }
+          Copy-Item -Path $guiExe -Destination "dist-ci/g-command.exe"
+          Get-ChildItem dist-ci
+
+      - name: Upload Windows CI binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: g-command-windows-x64-ci
+          path: dist-ci/*
+          retention-days: 7

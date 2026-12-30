@@ -1,0 +1,19 @@
+[package]
+name = "gcommand-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless CLI and sanitized diagnostics exporter for G-Command"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+gcommand-core.workspace = true
+gcommand-oc = { path = "../gcommand-oc" }
+gcommand-profiles = { path = "../gcommand-profiles" }
+gcommand-rgb = { path = "../gcommand-rgb" }
+gcommand-wmi = { path = "../gcommand-wmi" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

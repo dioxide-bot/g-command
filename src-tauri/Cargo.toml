@@ -1,0 +1,41 @@
+[package]
+name = "g-command"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Lightweight, zero-bloat, Riot Vanguard-safe Alienware Command Center alternative for Dell G-Series laptops"
+
+[lib]
+name = "g_command_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "g-command"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+gcommand-core = { path = "../crates/gcommand-core" }
+gcommand-oc = { path = "../crates/gcommand-oc" }
+gcommand-profiles = { path = "../crates/gcommand-profiles" }
+gcommand-rgb = { path = "../crates/gcommand-rgb" }
+gcommand-wmi = { path = "../crates/gcommand-wmi" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
