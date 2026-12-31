@@ -285,6 +285,74 @@ jobs:
       - name: Build Tauri v2 Windows desktop app (MSVC)
         run: npx --yes @tauri-apps/cli@2 build --no-bundle
 
+      - name: Windows PE Embedded Manifest Gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $guiCandidates = @(
+            "src-tauri/target/release/g-command.exe",
+            "target/release/g-command.exe"
+          )
+          $guiExe = $guiCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $guiExe) {
+            throw "Could not find built g-command.exe for PE manifest verification."
+          }
+          $guiFullPath = (Resolve-Path $guiExe).Path
+
+          $mt = Get-Command mt.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+          if (-not $mt) {
+            $mt = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\mt.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+
+          $manifestPath = "extracted.manifest"
+          if ($mt) {
+            Write-Host "Extracting PE RT_MANIFEST (#1) from $guiFullPath using $mt"
+            & $mt -nologo "-inputresource:$guiFullPath;#1" "-out:$manifestPath"
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $manifestPath)) {
+              throw "mt.exe failed to extract embedded manifest (#1) from $guiFullPath (exit $LASTEXITCODE)."
+            }
+            $manifestText = Get-Content -Raw -Encoding UTF8 $manifestPath
+          } else {
+            Write-Host "mt.exe not found; scanning PE binary bytes of $guiFullPath for embedded <assembly> manifest"
+            $bytes = [System.IO.File]::ReadAllBytes($guiFullPath)
+            $rawText = [System.Text.Encoding]::UTF8.GetString($bytes)
+            $match = [regex]::Match($rawText, '(?s)<assembly\b.*?</assembly>')
+            if (-not $match.Success) {
+              throw "Could not locate embedded <assembly> XML manifest in $guiFullPath."
+            }
+            $manifestText = $match.Value
+          }
+
+          try {
+            [void][xml]$manifestText
+          } catch {
+            throw "Extracted PE manifest from $guiFullPath is not valid XML: $_"
+          }
+
+          $requiredTokens = @(
+            'Microsoft.Windows.Common-Controls',
+            'version="6.0.0.0"',
+            '6595b64144ccf1df',
+            'requireAdministrator'
+          )
+          $missing = @()
+          foreach ($token in $requiredTokens) {
+            if ($manifestText -notmatch [regex]::Escape($token)) {
+              $missing += $token
+            }
+          }
+
+          if ($missing.Count -gt 0) {
+            Write-Host "=== Extracted Manifest ==="
+            Write-Host $manifestText
+            throw "Windows PE Embedded Manifest Gate FAILED! Missing required entries in ${guiFullPath}: $($missing -join ', ')"
+          }
+
+          Remove-Item -Path $manifestPath -ErrorAction SilentlyContinue
+          Write-Host "PASS: Windows PE Embedded Manifest Gate verified Common-Controls v6 (6.0.0.0, 6595b64144ccf1df) and requireAdministrator in $guiExe."
+
       - name: Package dev binaries for CI artifact
         shell: pwsh
         run: |

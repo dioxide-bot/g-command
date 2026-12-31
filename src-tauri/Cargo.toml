@@ -1,13 +1,13 @@
 [package]
 name = "g-command"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "Lightweight, zero-bloat, Riot Vanguard-safe Alienware Command Center alternative for Dell G-Series laptops"
 
 [lib]
 name = "g_command_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [[bin]]
 name = "g-command"
